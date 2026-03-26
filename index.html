@@ -551,19 +551,20 @@ function getCircuitInfo(session, year) {
 async function applyTrackSvg(circuitId, layoutId) {
   let rawSvgUrl = null;
 
-  // 1. Busca Suprema: Lendo a API de Árvore do Github (Tree API)
+  // 1. Busca Suprema: Lendo a API de Árvore (Sujeito a Rate Limit de 60/hora)
   try {
       const treeRes = await fetch("https://api.github.com/repos/julesr0y/f1-circuits-svg/git/trees/main?recursive=1");
       if(treeRes.ok) {
           const data = await treeRes.json();
-          const file = data.tree.find(f => f.path.endsWith(`${layoutId}.svg`));
+          // Procura tanto pela versão exata quanto pelo nome genérico do circuito
+          const file = data.tree.find(f => f.path.endsWith(`${layoutId}.svg`) || f.path.endsWith(`${circuitId}.svg`));
           if(file) rawSvgUrl = `https://raw.githubusercontent.com/julesr0y/f1-circuits-svg/main/${file.path}`;
       }
-  } catch(e) { console.warn("Tree API falhou (Provável Rate Limit). Usando fallback manual."); }
+  } catch(e) { console.warn("Tree API bloqueou (Rate Limit). Acionando CDN de Fallback..."); }
 
   let svgText = null;
 
-  // 2. Tenta puxar pela URL encontrada
+  // 2. Tenta puxar pela URL encontrada na árvore
   if (rawSvgUrl) {
       try {
           const res = await fetch(rawSvgUrl);
@@ -571,13 +572,16 @@ async function applyTrackSvg(circuitId, layoutId) {
       } catch(e) {}
   }
 
-  // 3. Fallback: Tentativa Cega baseada no padrão do Repo
+  // 3. FALLBACK SUPER BLINDADO (Ignora Rate Limit usando CDN)
   if (!svgText) {
+      // Remove o "-1", "-2" do final do ID para buscar o arquivo genérico (ex: "melbourne-2" vira "melbourne")
+      const cleanId = layoutId.replace(/-\d+$/, ''); 
+      
       const fallbackUrls = [
-        `https://raw.githubusercontent.com/julesr0y/f1-circuits-svg/main/circuits/${layoutId}.svg`,
-        `https://raw.githubusercontent.com/julesr0y/f1-circuits-svg/main/circuits/${circuitId}/${layoutId}.svg`,
-        `https://raw.githubusercontent.com/julesr0y/f1-circuits-svg/main/svg/${layoutId}.svg`,
-        `https://raw.githubusercontent.com/julesr0y/f1-circuits-svg/main/${layoutId}.svg`
+        `https://cdn.jsdelivr.net/gh/julesr0y/f1-circuits-svg@main/circuits/${layoutId}.svg`,
+        `https://cdn.jsdelivr.net/gh/julesr0y/f1-circuits-svg@main/circuits/${cleanId}.svg`,
+        `https://cdn.jsdelivr.net/gh/julesr0y/f1-circuits-svg@main/circuits/${circuitId}.svg`,
+        `https://raw.githubusercontent.com/julesr0y/f1-circuits-svg/main/circuits/${cleanId}.svg`
       ];
 
       for (const url of fallbackUrls) {
@@ -593,7 +597,7 @@ async function applyTrackSvg(circuitId, layoutId) {
 
   if (!svgText) return false;
 
-  // PARSER PODEROSO (Pega PATH, POLYGON ou POLYLINE)
+  // PARSER PODEROSO
   const parser = new DOMParser();
   const doc = parser.parseFromString(svgText, "image/svg+xml");
   const svgEl = doc.querySelector("svg");
@@ -603,7 +607,6 @@ async function applyTrackSvg(circuitId, layoutId) {
   let maxLength = 0;
   let transformMatrix = "";
 
-  // Busca Paths normais
   const paths = doc.querySelectorAll("path");
   paths.forEach(p => {
     const d = p.getAttribute("d");
@@ -614,7 +617,6 @@ async function applyTrackSvg(circuitId, layoutId) {
     }
   });
 
-  // Busca Polygon/Polyline (Converte para Path se os antigos não existirem)
   if (maxLength === 0) {
       const polys = doc.querySelectorAll("polygon, polyline");
       polys.forEach(p => {
@@ -640,14 +642,12 @@ async function applyTrackSvg(circuitId, layoutId) {
 
   if (longestPath === "") return false;
 
-  // Injetando no HTML
   const trackSvg = document.getElementById("trackSvg");
   const trackPath = document.getElementById("trackPath");
   const trackPathBg = document.getElementById("trackPathBg");
 
   if(!trackSvg || !trackPath || !trackPathBg) return false;
 
-  // Copia os dados de viewBox do arquivo original
   if(svgEl.hasAttribute("viewBox")) {
       trackSvg.setAttribute("viewBox", svgEl.getAttribute("viewBox"));
   } else {
